@@ -1,11 +1,24 @@
 from flask import Flask,request,flash,redirect,url_for,render_template,jsonify,session,make_response
 from  otp import genotp
+from flask_session import Session
 from stoken import endata,dndata
 from cmail import send_mail
 from flask_bcrypt import Bcrypt
+from werkzeug.utils import secure_filename
+import os
 from mysql.connector import (connection)
 mydb=connection.MySQLConnection(user='root',host='localhost',password='Gafoor',database='ecom2456db')
 app=Flask(__name__)
+BASE_URL=os.path.abspath(os.path.dirname(__file__))
+print(BASE_URL)
+UPLOAD_FOLDER=os.path.join(BASE_URL,'static','uploads')
+ALLOWED_EXTENSIONS={'png','jpg','jpeg','webp','gif'}
+MAX_CONTENT_LENGTH=6*1024*1024
+os.makedirs(UPLOAD_FOLDER,exist_ok=True)
+app.config['SESSION_TYPE'] = 'filesystem'
+app.config['UPLOAD_FOLDER']=UPLOAD_FOLDER
+app.config['MAX_CONTENT_LENGTH']=MAX_CONTENT_LENGTH
+Session(app)
 bcrypt=Bcrypt(app)
 app.secret_key='code9090'
 @app.route('/')
@@ -73,6 +86,7 @@ def adminlogin():
                     cursor.execute('select admin_password from admindata where admin_useremail=%s',[login_email])
                     stored_password=cursor.fetchone()
                     if bcrypt.check_password_hash(stored_password[0],login_password):
+                        session['admin']=login_email
                         return redirect(url_for('admindashboard'))
                     else:
                         flash('password is wrong')
@@ -90,5 +104,56 @@ def adminlogin():
     return render_template('adminlogin.html')
 @app.route('/admindashboard')
 def admindashboard():
+    if not session.get('admin'):
+        flash('login to access dashboard')
+        return redirect(url_for('adminlogin'))
     return render_template('adminpanel.html')
+def allowed_file(filename:str)->bool:
+    return '.' in filename and filename.rsplit('.',1)[1].lower() in ALLOWED_EXTENSIONS
+@app.route('/additem',methods=['GET','POST'])
+def additem():
+    if not session.get('admin'):
+        flash('login to access this page')
+        return redirect(url_for('adminlogin'))
+    if request.method=='POST':
+        item_name = request.form['title']
+        item_description = request.form['Description']
+        item_about = request.form['About_item']
+        item_quantity = request.form['quantity']
+        item_price = request.form['price']
+        item_category = request.form['category']
+        item_imagedata = request.files['file']
+        imagename=item_imagedata.filename
+        if item_imagedata and imagename:
+            if not allowed_file(imagename):
+                flash('File type not allowed.Plz give png,jpg,jpeg,webp,gif')
+                return redirect(url_for('additem'))
+            orig_secure = secure_filename(imagename)
+            ext = os.path.splitext(orig_secure)[1]
+            filename = str(genotp()) + ext
+            save_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            try:
+                item_imagedata.save(save_path)
+            except Exception as e:
+                print(e)
+                flash('could not save file')
+                return redirect(url_for('additem'))
+            #db connection 
+            try:
+                cursor = mydb.cursor(buffered=True)
+                cursor.execute('select bin_to_uuid(adminid) from admindata where admin_useremail=%s',[session['admin']])
+                added_by = cursor.fetchone()
+                if added_by:
+                    cursor.execute('''insert into items(itemid,item_name,item_description,item_about,item_quantity,item_price,item_category,item_filename,added_by)values(uuid_to_bin(uuid()),%s,%s,%s,%s,%s,%s,%s,uuid_to_bin(%s))''',[item_name,item_description,item_about,item_quantity,item_price,item_category,filename,added_by[0]])
+                    mydb.commit()
+                    cursor.close()
+            except Exception as e:
+                print(e)
+                flash('could not add item to database')
+                if save_path:
+                    os.remove(save_path)
+                return redirect(url_for('additem'))
+            else:
+                flash('Item added successfully')
+    return render_template('additem.html')
 app.run(use_reloader=True,debug=True)
